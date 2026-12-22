@@ -1,55 +1,43 @@
-# SSD data-integrity verification
+# Data integrity verification
 
-DiskPulse 0.8.0-phase8 adds independent `--verify` mode. Every pass exclusively
-creates its own temporary file, writes deterministic data, flushes, closes the
-write handle, reopens the same owned object read-only, and compares every returned
-byte against independently regenerated expected data. It stops on the first I/O
-error or mismatching block and verifies cleanup. It never rewrites a mismatch.
+[Documentation](README.md) · [Verification safety](../SECURITY.md#file-verification)
 
-This covers **owned test-file contents**, not all SSD/NAND cells. It is not secure
-erase, persistent/power-cycle verification, cryptographic authentication, a
-guarantee of future reliability, or a data-recovery assessment. Phase 9 and GUI
-development are not implemented.
+Use `--verify` to check that data written to a fresh temporary file can be read
+back correctly. Each pass writes deterministic data, flushes, closes the write
+handle, reopens the same owned object read-only and compares every returned byte
+against independently regenerated data. Verification stops at the first I/O error
+or mismatching block and checks cleanup. It never rewrites a mismatch.
 
-## First manual validation: 64 MiB on the Sabrent
+## Verify a 64 MiB file
 
-These commands are examples for the owner; they were **not automatically executed**.
-F: must still identify the intended native NVMe SSD and have adequate free space.
-No raw-device access privileges are needed for normal writable-directory operation.
+Choose a fixed, local NTFS volume with exactly one extent on one native NVMe
+device. From the repository root after [building](building.md), inspect the
+mapping and choose an existing writable directory on that volume.
 
 ```powershell
-Set-Location 'E:\Projects\DiskPulse'
-.\build\mingw-release\diskpulse.exe --verify --drive F --size 64M --max-write 64M --seed 12345 --confirm-write
+$exe = '.\build\mingw-release\diskpulse.exe'
+$drive = Read-Host 'Target drive letter'
+& $exe --health --drive $drive
 ```
 
-This authorizes 67,108,864 application test-data bytes for one pass. The default
-directory is the explicitly selected drive root, F:\. To select another existing
-directory on F:, add `--directory 'F:\YourExistingTestDirectory'`. No other-drive or
-temporary-directory fallback exists. Permission/target failures stop safely without
-elevation. The program prints the owned file path and creation policy on stderr.
-
-Optional monitoring and machine-readable output:
+**This command authorizes 64 MiB of test-data writes** in a single pass.
+Review the drive and directory first. The application needs write access to
+that directory. It requires no raw-device data access.
 
 ```powershell
-.\build\mingw-release\diskpulse.exe --verify --drive F --size 64M --max-write 64M --seed 12345 --temperature-limit 65 --temperature-interval 5 --confirm-write --json
+$directory = Read-Host 'Absolute path of an existing test directory on that drive'
+& $exe --verify --drive $drive --directory $directory --size 64M --max-write 64M --seed 12345 --confirm-write
 ```
 
-This is another 64 MiB write if executed. Replace `--json` with `--csv` as needed.
-Larger/multiple-pass examples are explicit authorizations, not development tests:
+Omitting `--directory` selects the drive root. There is no fallback to another
+volume or temporary directory. DiskPulse prints the owned path to stderr.
 
-```powershell
-# Three fresh 64 MiB files, one at a time; 192 MiB cumulative application writes.
-.\build\mingw-release\diskpulse.exe --verify --drive F --size 64M --passes 3 --max-write 192M --confirm-write
-
-# Explicit 1 GiB scope/budget, for later owner-selected validation.
-.\build\mingw-release\diskpulse.exe --verify --drive F --size 1G --max-write 1G --confirm-write
-```
-
-Use a no-clobber output sink to save reports. DiskPulse opens no export destination;
-shell redirection is outside its protection. For example, collect JSON, save
-`$LASTEXITCODE`, then use `Out-File -LiteralPath ... -Encoding utf8 -NoClobber`.
-Do not combine stderr with structured stdout. A mismatch returns exit **7** even
-when a diagnostic reread subsequently matches.
+- For temperature monitoring, add `--temperature-limit 65 --temperature-interval 5`.
+- Three passes of 64 MiB require `--passes 3` and a budget of at least
+  `--max-write 192M`. Each pass creates a fresh file.
+- For structured output, append `--json` or `--csv` and follow the
+  [report-saving guidance](../README.md#saving-reports). A mismatch returns
+  exit 7 even if a diagnostic reread matches.
 
 ## CLI and bounds
 
@@ -77,10 +65,9 @@ options and duplicate options are rejected. There is no keep-file option.
 
 Size suffixes use the existing binary parser: M/MB/MiB all mean 1,048,576 bytes.
 Only a **fixed, local NTFS volume with exactly one extent on one verified native
-NVMe device** is supported in Phase 8. Remote/removable, multi-extent, non-NVMe,
+NVMe device** is supported. Remote/removable, multi-extent, non-NVMe,
 unknown and other filesystem targets are rejected before creating the test file.
 ReFS support is deferred; the supported reopen model was tested on local NTFS.
-Benchmark/health/scan target handling remains unchanged.
 
 ## Budget and allocation model
 
@@ -265,6 +252,8 @@ becomes unavailable. No controller setting is changed. Cancellation uses a token
 CancelSynchronousIo on the sole I/O worker, followed by joining it. A blocked call or
 current CPU comparison can delay cancellation; forced worker termination is not used.
 
+## Reports and exit codes
+
 Text is human-readable; JSON preserves uint64 seeds/byte counts and 128-bit SMART
 values as decimal strings. CSV is `section,index,field,value,unit`. Progress and
 owned paths go to stderr; successful structured output omits temporary paths. Cleanup
@@ -295,11 +284,7 @@ CPU, PCIe, drivers, controller, firmware or NAND; the test cannot localize the c
 Success does not guarantee future reliability or data recovery. No power loss,
 shutdown, cache disabling, volume dismount, raw write or hardware fault was simulated.
 
-The supplied Phase 7.3 Sabrent scan results are owner-reported prior validation;
-they were not rerun in Phase 8. Scan pacing is unchanged. Its observed throughput
-near half the configured cap at some settings, suspected to involve Windows Sleep
-granularity, is deferred to Phase 9 without altering its safety semantics.
-
-See [AUDIT.md](AUDIT.md) for the source-operation inventory, tests, fixes, write ledger,
-executable fingerprint and review archive. Passing tests is not proof of complete
-security; independent source and conservative manual hardware review remain useful.
+The generated pattern is non-cryptographic. Verification covers the contents
+of new test files. It provides no secure erase, repair, persistent-file check
+or power-cycle test. See the [verification audit](audits/phase-8.md) for the
+implementation review, write ledger and test scope.

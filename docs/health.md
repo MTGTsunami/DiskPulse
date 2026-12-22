@@ -1,35 +1,34 @@
-# DiskPulse storage health diagnostics
+# NVMe health diagnostics
 
-Phase 7.2 preserves standalone `--health` behavior. Scan snapshots additionally
-compare exact Data Units Read/Written counters. Opt-in scan temperature polling
-uses a separate SMART-only entry point: access 0, verified disk/model/firmware,
-controller log 0x02, no repeated Identify or Error Information query, no scope retry
-and no setting changes. Missing or invalid polling stops the scan. This is detailed
-in [SCAN.md](SCAN.md); no live polling was used during development.
+[Documentation](README.md) · [Query restrictions](../SECURITY.md#nvme-health-queries)
 
-Phase 6 adds independent, query-only NVMe diagnostics. It is not a benchmark,
-surface scan, self-test, data-integrity test, or proof that every logical sector or
-physical NAND block works. No reported warnings is not a guarantee of health.
+Use `--health` to read device-reported NVMe SMART data, temperatures, endurance
+estimates and recent errors. It needs no benchmark file or write confirmation.
+A drive letter selects the underlying device. The controller can report activity
+from other volumes and namespaces.
 
-Phase 7 preserves this independent health mode and optionally uses it for before/
-after snapshots in the separate [scan mode](SCAN.md). Error-log output now includes
-selected documented NVMe status descriptions alongside raw values, including
-Generic Command Status 0x02, **Invalid Field in Command**. Unknown codes remain
-unknown, not a guessed diagnosis. Identify Controller ELPE is zero-based: raw 0
-means one supported entry and raw 255 means 256; both boundaries are tested.
-The existing bounded retrieval of at most eight entries remains unchanged.
+Windows and the driver must expose the NVMe protocol queries. ATA, SATA and
+devices behind bridges may show identification information without SMART data.
+Use [scanning](scan.md) to check logical readability or [verification](integrity.md)
+to compare known data written to a new test file.
 
 ## Commands and target selection
 
+Run from the repository root after [building](building.md). Choose one query
+using a drive letter, the current Windows disk number or all discovered disks.
+
 ```powershell
-Set-Location 'E:\Projects\DiskPulse'
-.\build\mingw-release\diskpulse.exe --health --drive E
-.\build\mingw-release\diskpulse.exe --health --drive F
-.\build\mingw-release\diskpulse.exe --health --disk 0
-.\build\mingw-release\diskpulse.exe --health --disk 1
+$drive = Read-Host 'Drive letter'
+.\build\mingw-release\diskpulse.exe --health --drive $drive --json
+```
+
+```powershell
+$disk = Read-Host 'Windows disk number'
+.\build\mingw-release\diskpulse.exe --health --disk $disk --csv
+```
+
+```powershell
 .\build\mingw-release\diskpulse.exe --health --all-disks
-.\build\mingw-release\diskpulse.exe --health --drive F --json
-.\build\mingw-release\diskpulse.exe --health --drive F --csv
 ```
 
 Exactly one target selector is required. Disk numbers are unsigned decimal 0-65535.
@@ -46,10 +45,14 @@ must return the requested disk number and FILE_DEVICE_DISK type. PartitionNumber
 is recorded, not incorrectly required to be -1: whole partitionable disks can
 report 0. Disk numbers can change after removal or restart.
 
-No benchmark file is created. No storage data is written, even without
-`--confirm-writes`. Text/JSON/CSV go to stdout; argument/output errors go to stderr.
-DiskPulse does not open export files. Use the README's no-clobber saving pattern
-if saving stdout; do not merge stderr into JSON/CSV.
+## Reports and exit codes
+
+Text, JSON and CSV go to stdout. JSON schema version 1 includes the selection,
+`selection_state`, `selection_error`, `truncated`, `exit_code` and a `devices` array.
+CSV uses the columns `disk,section,field,raw,value,unit,state,scope`.
+Inspect each field's state before using its value.
+See [saving reports](../README.md#saving-reports) for a PowerShell example.
+Keep diagnostics on stderr separate from structured output.
 
 Exit 0 means SMART data was obtained for every selected device, not that the devices
 are healthy. Exit 6 means partial/unavailable/unsupported SMART or a truncated
@@ -60,83 +63,8 @@ Query records include `attempted`: error codes for an unattempted query explain 
 policy/capability limitation; ERROR_INVALID_DATA can also identify local response
 validation, rather than a driver-returned error. Adapter fallback errors are retained.
 
-## Read-only operation allowlist
-
-Raw device/volume handles request **desired access 0**, sharing read/write, with
-OPEN_EXISTING. There is no GENERIC_READ/GENERIC_WRITE retry and no elevation.
-Allowed operations are:
-
-- IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: selected-volume disk discovery.
-- IOCTL_STORAGE_GET_DEVICE_NUMBER: identity verification.
-- IOCTL_STORAGE_QUERY_PROPERTY / StorageDeviceProperty: model, firmware, bus.
-- The same property IOCTL with NVMe protocol-specific **Identify Controller**, CNS 1.
-- NVMe SMART / Health log **0x02**, 512 bytes.
-- NVMe Error Information log **0x01**, first 512 bytes / eight entries, only when
-  valid Identify ELPE advertises at least eight entries.
-
-Identify and Error Information use StorageAdapterProtocolSpecificProperty. SMART
-tries that controller query first; a documented StorageDeviceProtocolSpecificProperty
-retry can be attempted only after ERROR_NOT_SUPPORTED or ERROR_INVALID_FUNCTION,
-and only when valid Identify advertises namespace SMART support. Missing Identify,
-unadvertised namespace support, command/access/I/O errors and malformed responses
-do not trigger a scope retry. The same handle and access rights are used.
-The report retains the adapter error and labels the successful scope. Device-query
-scope is Windows-selected device/namespace scope, not falsely asserted to be global.
-Error Information entries are controller-wide. A Windows physical-drive object can
-represent an NVMe namespace; multiple targets can consequently report one controller.
-
-Log queries set ProtocolDataRequestSubValue4 bit 0 to request **Retain Asynchronous
-Event**. The application does not request event acknowledgement/log clearing and
-does not retry with that flag disabled. A driver may reject or limit this interface.
-The OS/firmware may still record a query, wake a device, or update counters; this is
-not an explicit configuration-changing command.
-
-Phase 7.1 reviewed the owner's 760->768 Error Information count and latest Invalid
-Field in Command entry. The cause remains unknown; the shown property-49 query
-succeeded and did not exercise a namespace retry. Windows controls the actual wire
-NSID and may generate additional metadata commands. Raw counter increases alone
-cannot identify their issuing application. No live queries were made for this audit.
-New output preserves ELPE raw plus decoded supported count, and raw error SQID,
-command ID and parameter-error location (65535 means unavailable). These fields
-do not provide an issuing process or a complete command trace. Health handle close
-failure is now reported as cleanup_error and returns exit 4, even if SMART succeeded.
-
-There is no generic protocol pass-through, vendor command, Get/Set Features,
-firmware operation, Format, Sanitize, Secure Erase, SMART enable/disable, self-test,
-surface read, or raw disk write. Access denied and unsupported responses are reported,
-never used as a reason to acquire additional permissions.
-
-## ABI and parser validation
-
-The installed MinGW winioctl.h/nvme.h expose the necessary definitions. No local
-replacement definitions were needed. `include/nvme_compat.h` verifies them at build
-time instead of assuming an SDK version or compiler packing:
-
-| ABI property | Required value |
-| --- | ---: |
-| DWORD and protocol/property enum width | 4 bytes |
-| STORAGE_PROTOCOL_SPECIFIC_DATA size / alignment | 40 / 4 bytes |
-| STORAGE_PROTOCOL_DATA_DESCRIPTOR size / alignment | 48 / 4 bytes |
-| Query AdditionalParameters / descriptor ProtocolSpecificData offset | 8 bytes |
-| ProtocolDataOffset / ProtocolDataLength offsets inside protocol data | 16 / 20 bytes |
-| ProtocolDataRequestSubValue4 offset | 36 bytes |
-| Adapter/device protocol property IDs | 49 / 50 |
-| ProtocolTypeNvme / Identify / LogPage data types | 3 / 1 / 2 |
-| Identify / SMART / error-entry wire size | 4096 / 512 / 64 bytes |
-
-Additional assertions check Identify VER/ELPE/WCTEMP/HCTMA and SMART counter/sensor
-offsets. The SDK's older SMART structure labels the thermal region reserved; the
-byte parser uses the NVMe 1.3d-defined offsets 216-231, not invented bitfields.
-An older/incompatible SDK fails compilation rather than silently changing the ABI.
-
-Responses are untrusted. Byte counts must fit the supplied buffer. Descriptor
-Version and Size must match the documented 48-byte Windows query form; protocol,
-data type, log/CNS identifier, minimum/aligned offset and exact requested length
-are checked. Offset+length is validated by subtraction before pointer arithmetic.
-Headers are copied into aligned locals; wire fields use explicit little-endian
-byte reads. Truncated, oversized, mismatched and malformed responses are rejected.
-All-zero/all-FF SMART payloads are conservatively invalid, not a healthy result.
-Model/firmware text is bounded and sanitized.
+A failure to close a health handle sets `cleanup_error` and returns exit 4,
+even if SMART acquisition succeeded.
 
 ## Values and interpretation
 
@@ -232,10 +160,17 @@ This is a bounded recent log, not a full history. Controller reset/power cycles 
 remove entries even though the lifetime SMART error-entry count remains nonzero.
 No clear-log/reset command is issued.
 
+The report includes both raw ELPE and the decoded capacity, plus SQID,
+command ID and parameter-error location (65535 means unavailable). ELPE 0
+means one supported entry and 255 means 256. Known NVMe status values include
+Generic Command Status 0x02, **Invalid Field in Command**. Unknown codes stay
+unknown. These fields cannot identify an issuing process. Windows controls the
+wire NSID and may issue other commands. See the [error-log investigation](audits/phase-7.1.md#nvme-error-log-investigation).
+
 ## ATA/SATA, drivers, privacy, and limitations
 
 ATA/SATA/HDD/USB/RAID buses are detected through normal device metadata. Their health
-backend is explicitly unsupported in Phase 6. No SMART attribute/threshold layout,
+backend is unsupported. No SMART attribute/threshold layout,
 vendor raw meaning, SAT bridge command or privileged pass-through is guessed.
 The generic field/query-status interface can support a future separately reviewed
 read-only backend. Hidden NVMe behind a bridge/RAID abstraction may also be unsupported.
@@ -253,6 +188,73 @@ fields; no usernames, arbitrary environment values, file paths or credentials ar
 included. No raw Identify response is saved. CSV quotes fields and protects risky
 text prefixes while leaving generated negative decimal temperatures numeric.
 
+## Read-only operation allowlist
+
+Raw device/volume handles request **desired access 0**, sharing read/write, with
+OPEN_EXISTING. There is no GENERIC_READ/GENERIC_WRITE retry and no elevation.
+Allowed operations are:
+
+- IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: selected-volume disk discovery.
+- IOCTL_STORAGE_GET_DEVICE_NUMBER: identity verification.
+- IOCTL_STORAGE_QUERY_PROPERTY / StorageDeviceProperty: model, firmware, bus.
+- The same property IOCTL with NVMe protocol-specific **Identify Controller**, CNS 1.
+- NVMe SMART / Health log **0x02**, 512 bytes.
+- NVMe Error Information log **0x01**, first 512 bytes / eight entries, only when
+  valid Identify ELPE advertises at least eight entries.
+
+Identify and Error Information use StorageAdapterProtocolSpecificProperty. SMART
+tries that controller query first; a documented StorageDeviceProtocolSpecificProperty
+retry can be attempted only after ERROR_NOT_SUPPORTED or ERROR_INVALID_FUNCTION,
+and only when valid Identify advertises namespace SMART support. Missing Identify,
+unadvertised namespace support, command/access/I/O errors and malformed responses
+do not trigger a scope retry. The same handle and access rights are used.
+The report retains the adapter error and labels the successful scope. Device-query
+scope is Windows-selected device/namespace scope, not falsely asserted to be global.
+Error Information entries are controller-wide. A Windows physical-drive object can
+represent an NVMe namespace; multiple targets can consequently report one controller.
+
+Log queries set ProtocolDataRequestSubValue4 bit 0 to request **Retain Asynchronous
+Event**. The application does not request event acknowledgement/log clearing and
+does not retry with that flag disabled. A driver may reject or limit this interface.
+The OS/firmware may still record a query, wake a device, or update counters; this is
+not an explicit configuration-changing command.
+
+There is no generic protocol pass-through, vendor command, Get/Set Features,
+firmware operation, Format, Sanitize, Secure Erase, SMART enable/disable, self-test,
+surface read, or raw disk write. Access denied and unsupported responses are reported,
+never used as a reason to acquire additional permissions.
+
+## ABI and parser validation
+
+The MinGW build uses the SDK definitions in `winioctl.h` and `nvme.h`. `include/nvme_compat.h` verifies them at build
+time instead of assuming an SDK version or compiler packing:
+
+| ABI property | Required value |
+| --- | ---: |
+| DWORD and protocol/property enum width | 4 bytes |
+| STORAGE_PROTOCOL_SPECIFIC_DATA size / alignment | 40 / 4 bytes |
+| STORAGE_PROTOCOL_DATA_DESCRIPTOR size / alignment | 48 / 4 bytes |
+| Query AdditionalParameters / descriptor ProtocolSpecificData offset | 8 bytes |
+| ProtocolDataOffset / ProtocolDataLength offsets inside protocol data | 16 / 20 bytes |
+| ProtocolDataRequestSubValue4 offset | 36 bytes |
+| Adapter/device protocol property IDs | 49 / 50 |
+| ProtocolTypeNvme / Identify / LogPage data types | 3 / 1 / 2 |
+| Identify / SMART / error-entry wire size | 4096 / 512 / 64 bytes |
+
+Additional assertions check Identify VER/ELPE/WCTEMP/HCTMA and SMART counter/sensor
+offsets. The SDK's older SMART structure labels the thermal region reserved; the
+byte parser uses the NVMe 1.3d-defined offsets 216-231, not invented bitfields.
+An older/incompatible SDK fails compilation rather than silently changing the ABI.
+
+Responses are untrusted. Byte counts must fit the supplied buffer. Descriptor
+Version and Size must match the documented 48-byte Windows query form; protocol,
+data type, log/CNS identifier, minimum/aligned offset and exact requested length
+are checked. Offset+length is validated by subtraction before pointer arithmetic.
+Headers are copied into aligned locals; wire fields use explicit little-endian
+byte reads. Truncated, oversized, mismatched and malformed responses are rejected.
+All-zero/all-FF SMART payloads are conservatively invalid, not a healthy result.
+Model/firmware text is bounded and sanitized.
+
 ## Authoritative implementation references
 
 - [Microsoft: Working with NVMe drives](https://learn.microsoft.com/en-us/windows/win32/fileio/working-with-nvme-devices) — property-query mechanism, scopes, minimum log length and retain-event mapping.
@@ -264,5 +266,4 @@ text prefixes while leaving generated negative decimal temperatures numeric.
 
 No CrystalDiskInfo or third-party implementation code was copied. The ABI was
 checked against the documentation and installed headers; parsers and formatting
-were implemented independently. Phase 7's separate read-only logical scanner is
-documented in SCAN.md; Phase 8 data-integrity tests and GUI development have not started.
+were implemented independently.
