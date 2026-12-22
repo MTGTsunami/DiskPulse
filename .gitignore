@@ -1,0 +1,14 @@
+/build/
+/build-*/
+/cmake-build-*/
+/out/
+/.idea/
+/.vs/
+/Microsoft/Windows/PowerShell/ModuleAnalysisCache
+*.user
+*.suo
+*.pdb
+*.obj
+*.exe
+*.lib
+*.ilk
